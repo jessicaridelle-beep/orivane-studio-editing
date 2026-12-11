@@ -88,3 +88,16 @@ test('media adapter checks origin, format and model configuration, returns real 
     const voice=await post('speech',JSON.stringify({text:'Hello',voice:'alloy'}),'application/json');assert.equal(voice.status,200);assert.equal((await voice.arrayBuffer()).byteLength,wav.size);assert.equal(voicePayload.input,'Hello');assert.equal(voicePayload.model,'mock-tts');
   }finally{adapter.close();mock.close();}
 });
+
+test('KIO bridge accepts only bounded real PCM wav messages with request nonce',async()=>{
+ const {validateKioAudio}=await import('../public/src/kio-bridge.js');
+ const token='01234567-89ab-cdef-0123-456789abcdef';
+ const bytes=new Uint8Array(48),v=new DataView(bytes.buffer);
+ for(const [n,str] of [[0,'RIFF'],[8,'WAVE'],[12,'fmt '],[36,'data']])for(let i=0;i<str.length;i++)bytes[n+i]=str.charCodeAt(i);
+ v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint16(34,16,true);v.setUint32(40,4,true);
+ const data={type:'KIO_AUDIO',token,filename:'kio-heart.wav',blob:new Blob([bytes],{type:'audio/wav'})};
+ assert.equal((await validateKioAudio(data,token)).name,'kio-heart.wav');
+ await assert.rejects(validateKioAudio({...data,token:'wrong'},token));
+ await assert.rejects(validateKioAudio({...data,filename:'other.exe'},token));
+ await assert.rejects(validateKioAudio({...data,blob:new Blob([new Uint8Array(48)],{type:'audio/wav'})},token));
+});

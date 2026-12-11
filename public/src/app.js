@@ -1,3 +1,4 @@
+import {bindKioImport,KIO_URL} from './kio-bridge.js';
 import { available, clamp, clip, defaults, editable, effects, end, History, id, length, project, snap, split, timecode, trim, validateProject } from './model.js';
 import { blobFor, demoURLs, getBlob, openPackage, packageProject, projects, putBlob, putProject } from './storage.js';
 import { inspect, identify, Preview } from './preview.js';
@@ -277,7 +278,7 @@ function renderLibrary(){
       const folders=[['','All media'],...new Set(p().media.map(m=>m.folder).filter(Boolean))].map(x=>typeof x==='string'?[x,x]:x);
       root.append(search,el('div',{className:'flex wrap'},select(folders,folder,v=>{folder=v;renderCards(list);},'Media folder'),
         btn('Folder',()=>{const name=prompt('Folder name for imported media',folder);if(name?.trim()){folder=name.trim().slice(0,100);status('Imports will go to '+folder);}})));
-    }else root.append(el('p',{className:'muted',textContent:'Detect beats from a sound file and use them as timeline snap points.'}));
+    }else root.append(el('a',{className:'studio-launch-link',href:KIO_URL,target:'_blank',rel:'noopener noreferrer',textContent:'Open KIO Voice 2.0'}),el('p',{className:'muted',textContent:'Generate neural voices and sound effects in KIO Voice. Download WAV or send an approved audio transfer to the timeline.'}),el('p',{className:'muted',textContent:'Detect beats from a sound file and use them as timeline snap points.'}));
     const list=el('div');root.append(list);renderCards(list);
     if(tab==='audio'&&clipAt()?.kind==='video')root.append(btn('Extract selected video audio',run(()=>addMedia(clipAt().media,clipAt().start,undefined,true))));
     return;
@@ -754,6 +755,7 @@ async function start(){
   await choose(validateProject(active),fresh?4.2:0,fresh?'demo-shot':null);
   bind();
   status('ORIVANE 2.0 ready · media stays local unless approved');
+  bindKioImport(async file=>{const prior=folder,time=preview.t,projectId=p().id;folder='KIO Voice';try{const asset=await importMedia([file]);if(!asset||p().id!==projectId)throw Error('KIO audio could not be imported into the current project.');addMedia(asset.id,time);status('KIO Voice audio added at the playhead');}finally{folder=prior;}},status);
   storageStats();
   if(navigator.serviceWorker){
     const update=location.hostname.endsWith('.chatgpt.site')
