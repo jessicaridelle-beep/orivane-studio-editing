@@ -1,5 +1,5 @@
 import { blends, clamp, defaults, eases, editable, fields, putKey, sourceTime, transitions, value } from './model.js';
-export const labels={x:'Position X',y:'Position Y',scale:'Scale',rotation:'Rotation',opacity:'Opacity',anchorX:'Anchor X',anchorY:'Anchor Y',blur:'Blur',brightness:'Brightness',contrast:'Contrast',saturation:'Saturation',hue:'Hue',volume:'Volume',intensity:'Effect strength',maskX:'Mask X',maskY:'Mask Y',velocity:'Playback speed'};
+export const labels={x:'Position X',y:'Position Y',scale:'Scale',rotation:'Rotation',opacity:'Opacity',anchorX:'Anchor X',anchorY:'Anchor Y',blur:'Blur',brightness:'Brightness',contrast:'Contrast',saturation:'Saturation',hue:'Hue',volume:'Volume',intensity:'Effect strength',maskX:'Mask X',maskY:'Mask Y',temperature:'Temperature',tint:'Tint',exposure:'Exposure (stops)',gamma:'Gamma',lift:'Lift',gain:'Gain',velocity:'Playback speed'};
 
 export function el(tag,props={},...children){
   const node=document.createElement(tag);Object.assign(node,props);node.append(...children);return node;
@@ -31,7 +31,7 @@ export function createInspector(root,state){
     root.append(fieldset);
     const change=(fn,redraw=true)=>state.patch(c.id,fn,redraw);
     const prop=(k,v)=>change(c=>{c.props[k]=v;},false);
-    const props=keys=>grid(...keys.map(k=>number(labels[k],c.props[k],fields[k][1],fields[k][2],['rotation','hue'].includes(k)?1:.01,v=>prop(k,v))));
+    const props=keys=>grid(...keys.map(k=>number(labels[k],c.props[k]??defaults[k],fields[k][1],fields[k][2],['rotation','hue'].includes(k)?1:.01,v=>prop(k,v))));
     const tool=(name,...nodes)=>{
       const d=block(name,settings.open.has(name),...nodes);
       d.ontoggle=()=>d.open?settings.open.add(name):settings.open.delete(name);
@@ -52,7 +52,7 @@ export function createInspector(root,state){
         el('span'));
     if(c.kind!=='audio'){
       tool('Transform',props(['x','y','scale','rotation','opacity','anchorX','anchorY']));
-      tool('Color',props(['brightness','contrast','saturation','hue','blur']),
+      tool('Color',props(['brightness','contrast','saturation','hue','blur','temperature','tint','exposure','gamma','lift','gain']),
         btn(settings.before?'Restore grade':'Toggle grade comparison',()=>{settings.before=!settings.before;state.before(c.id,settings.before);render(p,c);}));
       tool('Transitions',grid(field('In',select(transitions,c.transition,v=>change(x=>x.transition=v))),
         field('Out',select(transitions,c.transitionOut,v=>change(x=>x.transitionOut=v))),number('Length (s)',c.transitionTime,.05,5,.05,v=>change(x=>x.transitionTime=v,false))));
@@ -75,6 +75,7 @@ export function createInspector(root,state){
       number('Fade in (s)',c.fadeIn,0,30,.1,v=>change(x=>x.fadeIn=v,false)),number('Fade out (s)',c.fadeOut,0,30,.1,v=>change(x=>x.fadeOut=v,false)),
       number('Bass (dB)',c.bass,-14,18,1,v=>change(x=>x.bass=v,false)),number('Echo',c.echo,0,.7,.01,v=>change(x=>x.echo=v,false))),
       el('div',{className:'checks'},check('Mute clip',c.muted,v=>change(x=>x.muted=v)),check('Normalize',c.normalize,v=>change(x=>x.normalize=v))));
+    if(settings.key==='velocity'&&!['video','audio'].includes(c.kind))settings.key='scale';
     const key=settings.key, velocity=key==='velocity';
     const keys=velocity?(c.envelope?.keys??[]):(c.keys[key]??[]);
     const nums=velocity?[c.rate,.1,8]:fields[key];
@@ -96,7 +97,7 @@ export function createInspector(root,state){
       for(const k of keys){ctx.fillStyle='#eee0ff';ctx.fillRect(x(k.t)-3,y(k.v)-3,6,6);}
       g.onclick=e=>{const r=g.getBoundingClientRect();const t=clamp((e.clientX-r.left)/r.width,0,1)*c.duration;state.seek(c.start+t);};
     };
-    const keyNumber=number('Value',velocity?c.rate:c.props[key],nums[1],nums[2],.01,()=>{});
+    const keyNumber=number('Value',velocity?c.rate:(c.props[key]??defaults[key]),nums[1],nums[2],.01,()=>{});
     const add=(entry)=>{
       const local=clamp(state.time()-c.start,0,c.duration);
       const v=entry?.v??keyNumber.lastElementChild.valueAsNumber;

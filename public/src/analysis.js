@@ -1,3 +1,4 @@
+import { excludesMusic } from './ai-request.js';
 const round=n=>Math.round(n*1000)/1000;
 const clamp=(v,l,h)=>Math.max(l,Math.min(h,v));
 
@@ -68,11 +69,21 @@ export function summarizeFrames(items){
     samples:items.filter((_,i)=>i%Math.max(1,Math.ceil(items.length/18))===0).map(({t,light,clipped,centerBias,motion,pan})=>({t,light,clipped,centerBias,motion,pan}))};
 }
 
+// Use multiple measured scenes for a long single source, without inventing visual semantics.
+export function shotWindows(media,analysis){
+  if(media.kind==='image')return [[0,Math.min(4,media.duration||4)]];
+  const stop=Math.min(media.duration,analysis.scannedSeconds??media.duration);
+  const edges=[0,...(analysis.cuts??[]).map(x=>x[0]).filter(t=>t>.5&&t<stop-.5),stop].sort((a,b)=>a-b);
+  const windows=[];
+  for(let i=1;i<edges.length;i++)if(edges[i]-edges[i-1]>=.5)windows.push([edges[i-1],edges[i]]);
+  const good=windows.filter(([a,b])=>(analysis.black??[]).reduce((n,[x,y])=>n+Math.max(0,Math.min(b,y)-Math.max(a,x)),0)<(b-a)*.75);
+  return good.length?good:windows;
+}
 export function assemble(p, inputs, reference, prompt){
   const footage=inputs.filter(a=>['video','image'].includes(a.kind)&&!a.reference&&a.mediaId&&a.analysis);
   if(!footage.length)throw new Error('Analyze at least one source video or image first.');
-  const music=inputs.find(a=>a.kind==='audio'&&!a.reference&&a.mediaId&&a.analysis);
-  const beats=music?.analysis.audio?.beats??p.beats;
+  const music=excludesMusic(prompt)?null:inputs.find(a=>a.kind==='audio'&&!a.reference&&a.mediaId&&a.analysis);
+  const beats=excludesMusic(prompt)?[]:music?.analysis.audio?.beats??p.beats;
   const v=p.tracks.find(t=>t.id==='video'&&!t.locked)??p.tracks.find(t=>t.type==='visual'&&!t.locked);
   const a=p.tracks.find(t=>t.type==='audio'&&!t.locked);
   if(!v||music&&!a)throw new Error('Automatic assembly needs unlocked video and audio tracks.');
@@ -80,25 +91,34 @@ export function assemble(p, inputs, reference, prompt){
   const motion=/velocity|slow|speed|impact|ramp/i.test(prompt);
   const start=Math.max(0,...p.clips.map(c=>c.start+c.duration));
   const desired=clamp(reference?.rhythm||2.45,1.1,4.2);
-  const clipCount=Math.min(8,footage.length), ops=[], decorations=[];
+  const sources=footage.flatMap(f=>{
+    const media=p.media.find(m=>m.id===f.mediaId);if(!media)return [];
+    const windows=shotWindows(media,f.analysis);
+    return footage.length===1&&windows.length>1?windows.slice(0,8).map(window=>({...f,window})):[f];
+  });
+  const clipCount=Math.min(8,sources.length), ops=[], decorations=[];
   let cursor=0;
-  for(const [i,f] of footage.slice(0,clipCount).entries()){
+  for(const [i,f] of sources.slice(0,clipCount).entries()){
     const src=p.media.find(m=>m.id===f.mediaId);
     if(!src)continue;
-    const duration=Math.min(desired,src.duration*.85, music?music.duration-cursor:Infinity);
+    const window=f.window??[0,src.kind==='image'?Math.min(4,src.duration):Math.min(src.duration,f.analysis.scannedSeconds??src.duration)];
+    const width=window[1]-window[0];
+    if(width<.18)continue;
+    const duration=Math.min(desired,width*.85, music?music.duration-cursor:Infinity,3600-start-cursor);
     if(duration<.18)break;
     const target=cursor+duration;
-    const near=beats.filter(b=>b-cursor>.65&&b<=target+.29&&b-cursor<=src.duration*.92);
+    const near=beats.filter(b=>b-cursor>.65&&b<=target+.29&&b-cursor<=width*.92);
     const boundary=i<clipCount-1&&near.length?near.reduce((a,b)=>Math.abs(a-target)<Math.abs(b-target)?a:b):target;
     const span=boundary-cursor;
     const dark=f.analysis.black??[];
-    const good=f.analysis.moments?.filter(([t])=>!dark.some(([a,b])=>t>=a&&t<=b));
-    const event=good?.[0]?.[0]??f.analysis.cuts?.[0]?.[0]??src.duration*.4;
-    const videoIn=clamp(event-span*.45,0,Math.max(0,src.duration-span*1.35));
-    ops.push({type:'insert',id:src.id,track:v.id,start:start+cursor,in:videoIn,duration:span});
+    const good=f.analysis.moments?.filter(([t])=>t>=window[0]&&t<window[1]&&!dark.some(([a,b])=>t>=a&&t<=b));
+    const event=good?.[0]?.[0]??(f.window?window[0]+width*.4:f.analysis.cuts?.[0]?.[0]??src.duration*.4);
+    const videoIn=src.kind==='image'?0:clamp(event-span*.45,window[0],Math.max(window[0],window[1]-span));
+    ops.push({type:'insert',id:src.id,ref:'auto-shot-'+i,track:v.id,start:start+cursor,in:videoIn,duration:span});
     decorations.push({index:ops.length-1,span,purple,motion,reference:!!reference});
     cursor=boundary;
   }
+  if(!ops.length)throw Error('No usable shots fit the remaining timeline.');
   if(music&&cursor>.02)ops.push({type:'insert',id:music.mediaId,track:a.id,start,duration:Math.min(cursor,music.duration)});
   return {ops,decorations,beats:beats.filter(b=>b<=cursor).map(b=>b+start)};
 }

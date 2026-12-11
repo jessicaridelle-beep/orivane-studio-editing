@@ -60,7 +60,61 @@ test('a provider can create a track, insert a shot and animate it in one validat
     {type:'keyframe',id:'shot',key:'scale',time:1,value:1.13,ease:'linear'},
     {type:'effect',id:'shot',effect:'glow',amount:.4},
   ]);
-  assert.equal(p.clips[0].track,p.tracks.at(-1).id);
+  assert.equal(p.clips[0].track,p.tracks[0].id);
   assert.equal(p.clips[0].keys.scale[0].v,1.13);
   assert.equal(p.clips[0].effects[0].name,'glow');
+});
+
+test('automatic intent, missing music and retry detection stay explicit',async()=>{
+  const {isAssembly,wantsMusic,reuseTurn,isAppendOnly}=await import('../public/src/ai-request.js');
+  assert(isAssembly('assistant','Make a cinematic gaming edit with velocity',true));
+  assert(isAssembly('assistant','Make a video',false));
+  assert(!isAssembly('assistant','What can I do with these clips?',true));
+  assert(!isAssembly('repair','Make a video',true));
+  assert(wantsMusic('Sync all cuts to the music'));
+  assert(!wantsMusic('Make a video without music'));
+  assert(reuseTurn({status:'awaiting-consent',prompt:'edit'},'edit'));
+  assert(!reuseTurn({status:'done',prompt:'edit'},'edit'));
+  assert(isAppendOnly([{type:'insert',ref:'first'},{type:'effect',id:'first'}]));
+  assert(!isAppendOnly([{type:'insert',ref:'first'},{type:'remove',id:'old'}]));
+});
+test('operation audit distinguishes executed and rejected operations in the draft',()=>{
+  const p=project(),audit=[];
+  p.clips=[clip({id:'c',track:'titles',kind:'text',name:'Caption'})];
+  assert.throws(()=>applyPlan(structuredClone(p),[{type:'text',id:'c',text:'Hi'},{type:'remove',id:'missing'}],audit),/Operation 2 \(remove\)/);
+  assert.deepEqual(audit.map(a=>a.state),['checked','rejected']);
+  assert.equal(p.clips[0].text,'');
+});
+test('ORIVANE stream reads only final answer content and surfaces provider error status',async()=>{
+  const {collectNexus}=await import('../public/src/nexus-stream.js');
+  const stream=packets=>new Response(packets.map(p=>'data: '+p+'\r\n\r\n').join(''),{headers:{'Content-Type':'text/event-stream'}});
+  const result=await collectNexus(stream([
+    '{"choices":[{"delta":{"reasoning_content":"private scratch"}}]}',
+    '{"model":"fast","choices":[{"delta":{"content":"Ready"}}]}','[DONE]',
+  ]));
+  assert.deepEqual(result,{status:200,body:{reply:'Ready',model:'fast'}});
+  assert.equal((await collectNexus(stream(['{"orivaneEvent":"error","status":429,"code":"model_quota"}']))).status,429);
+  assert.equal((await collectNexus(stream(['{"response":"truncated"}']))).body.code,'empty_stream');
+});
+test('private hosted worker neither caches protected assets nor intercepts its sign-in flow',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const {runInNewContext}=await import('node:vm');
+  const source=await readFile(new URL('../public/sw.js',import.meta.url),'utf8');
+  const listeners={};let requests=0,unregistered=false;
+  const self={registration:{scope:'https://demo.chatgpt.site/',unregister:async()=>{unregistered=true;}},
+    addEventListener:(name,fn)=>listeners[name]=fn,async skipWaiting(){},clients:{async claim(){}}};
+  runInNewContext(source,{URL,self,caches:{async keys(){return ['orivane-old'];},async delete(){}},fetch(){requests++;}});
+  for(const name of ['install','activate']){
+    let done;listeners[name]({waitUntil(value){done=value;}});await done;
+  }
+  listeners.fetch({request:{method:'GET',url:'https://demo.chatgpt.site/signin'},respondWith(){throw Error('Auth intercepted');}});
+  assert.equal(requests,0);assert(unregistered);
+});
+
+test('automatic assembly obeys an explicit without music request',()=>{
+  const p=project();p.media=[{id:'one',kind:'video',name:'One',duration:8},{id:'song',kind:'audio',name:'Song',duration:20}];
+  p.beats=[1,2,3];
+  const inputs=[{mediaId:'one',kind:'video',analysis:{moments:[[4,.9]]}},{mediaId:'song',kind:'audio',duration:20,analysis:{audio:{beats:[1,2,3]}}}];
+  const plan=assemble(p,inputs,null,'Make a montage without music');
+  assert.equal(plan.ops.length,1);assert.equal(plan.ops[0].id,'one');assert.deepEqual(plan.beats,[]);
 });

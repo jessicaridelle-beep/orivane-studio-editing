@@ -1,3 +1,5 @@
+import { encodeWav, monoResample } from './media-tools.js';
+import { audioReport } from './studio-v2.js';
 import { audioWindows, frameDelta, pictureStats, summarizeFrames } from './analysis.js';
 import {
   ALL_FORMATS, AudioSample, AudioSampleSink, AudioSampleSource, BlobSource, BufferTarget, CanvasSink,
@@ -12,17 +14,18 @@ const encoders={mp4:{video:['avc','hevc'],audio:'aac'},webm:{video:['vp9','vp8',
 let canceled=false, output;
 
 async function capabilities(settings){
-  const video={},audio={};
+  const video={},audio={},hardware={};
   for(const [format,group] of Object.entries(encoders)){
-    video[format]=[];
+    video[format]=[];hardware[format]=[];
     for(const codec of group.video){
-      try{if(await canEncodeVideo(codec,{width:settings.width,height:settings.height,bitrate:settings.bitrate}))video[format].push(codec);}
+      try{const config={width:settings.width,height:settings.height,bitrate:settings.bitrate};
+        if(await canEncodeVideo(codec,config)){video[format].push(codec);if(await canEncodeVideo(codec,{...config,hardwareAcceleration:'prefer-hardware'}).catch(()=>false))hardware[format].push(codec);}}
       catch{ /* unsupported encoder */ }
     }
     try{audio[format]=await canEncodeAudio(group.audio,{numberOfChannels:2,sampleRate,bitrate:settings.audio});}
     catch{audio[format]=false;}
   }
-  return {video,audio};
+  return {video,audio,hardware};
 }
 const inputFor=blob=>new Input({source:new BlobSource(blob),formats:ALL_FORMATS});
 function ensureLive(){if(canceled)throw new DOMException('Export canceled','AbortError');}
@@ -32,7 +35,7 @@ async function decodeAudio(input, from=0, to=300, maxBytes=maxMixBytes){
   if(!await track.canDecode())throw new Error('An audio codec in the timeline cannot be decoded by this browser.');
   const sink=new AudioSampleSink(track);
   const rate=track.sampleRate, count=Math.min(2,track.numberOfChannels), frames=Math.ceil((to-from)*rate);
-  if(frames*count*4>maxBytes)throw new Error('Decoded audio exceeds the export memory budget. Export a shorter section.');
+  if(!Number.isFinite(frames)||frames<1||frames*count*4>maxBytes)throw new Error('Decoded audio exceeds the export memory budget. Export a shorter section.');
   const channels=Array.from({length:count},()=>new Float32Array(frames));
   let peak=0;
   for await (const sample of sink.samples(Math.max(0,from-.25),to)){
@@ -98,7 +101,9 @@ async function generate(p, files, opts){
     const canvas=new OffscreenCanvas(opts.width,opts.height), compositor=new Compositor(canvas);
     const target=new BufferTarget();
     output=new Output({format:opts.format==='mp4'?new Mp4OutputFormat({fastStart:'in-memory'}):new WebMOutputFormat(),target});
-    const video=new CanvasSource(canvas,{codec:opts.codec,bitrate:opts.bitrate,hardwareAcceleration:'no-preference',keyFrameInterval:2});
+    const hardwareAcceleration=checks.hardware[opts.format]?.includes(opts.codec)?'prefer-hardware':'no-preference';
+    self.postMessage({type:'status',text:hardwareAcceleration==='prefer-hardware'?'Encoder: hardware preferred (browser chooses actual implementation)':'Encoder: automatic acceleration'});
+    const video=new CanvasSource(canvas,{codec:opts.codec,bitrate:opts.bitrate,hardwareAcceleration,keyFrameInterval:2});
     output.addVideoTrack(video,{frameRate:opts.fps});
     let audio;
     if(mixed.size){audio=new AudioSampleSource({codec:encoders[opts.format].audio,bitrate:opts.audio});output.addAudioTrack(audio);}
@@ -203,17 +208,29 @@ async function inspectMedia(data){
         const wave=await decodeAudio(input,0,maxTime,100_000_000);
         if(wave){
           const {silent,peaks:transients}=audioWindows(wave.channels[0],wave.rate);
-          audio={...analyzeAudio(wave.channels[0],wave.rate),silent,transients};
+          audio={...analyzeAudio(wave.channels[0],wave.rate),...audioReport(wave.channels,wave.rate),silent,transients};
         }
       }catch(error){if(kind==='audio')throw error;audioIssue=error.message;}
     }finally{input.dispose();}
   }
   const evidence=await Promise.all(sampleFrames.map(async f=>({time:f.t,blob:await f.canvas.convertToBlob({type:'image/jpeg',quality:.72})})));
-  self.postMessage({type:'scan-result',id,analysis:{...summarizeFrames(frames),audio,audioIssue,scannedSeconds:maxTime},evidence});
+  self.postMessage({type:'scan-result',id,analysis:{...summarizeFrames(frames),audio,audioIssue,scannedSeconds:kind==='image'?0:maxTime},evidence});
 }
 
 self.onmessage=async({data})=>{
   try{
+    if(data.type==='extract-wav'){
+      const input=inputFor(data.blob);
+      try{
+        const from=clamp(data.from??0,0,data.duration),duration=Math.min(120,data.duration-from,data.span??120);
+        if(duration<.02)throw Error('Selected audio range is empty.');
+        const decoded=await decodeAudio(input,from,from+duration,100_000_000);
+        if(!decoded)throw Error('No audio stream to transcribe.');
+        const wav=encodeWav([monoResample(decoded.channels,decoded.rate)]);
+        self.postMessage({type:'wav',id:data.id,wav,duration,from});
+      }finally{input.dispose();}
+      return;
+    }
     if(data.type==='scan'){await inspectMedia(data);return;}
     if(data.type==='cancel'){canceled=true;return;}
     if(data.type==='probe'){self.postMessage({type:'probe',id:data.id,...await capabilities(data.settings)});return;}

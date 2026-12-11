@@ -19,7 +19,7 @@ const tools={
   insert:{id:identifier,ref:optional(identifier),track:optional(identifier),start:time,in:optional(time),duration:optional(number(.02,3600)),asAudio:optional(flag)},
   caption:{ref:optional(identifier),track:optional(identifier),start:time,duration:number(.02,3600),text:text(800),typewriter:optional(flag)},
   trim:{id:identifier,from:time,to:time},
-  split:{id:identifier,time}, move:{id:identifier,time,track:optional(identifier)},
+  split:{id:identifier,time,ref:optional(identifier)}, pruneKeys:{id:identifier}, fitSource:{id:identifier}, move:{id:identifier,time,track:optional(identifier)},
   duplicate:{id:identifier,ref:optional(identifier),time}, remove:{id:identifier},
   timing:{id:identifier,rate:optional(rate),reverse:optional(flag),freeze:optional(flag),at:optional(time)},
   velocity:{id:identifier,points:speeds},
@@ -51,9 +51,10 @@ function track(p,type,target){
   return found.id;
 }
 function fit(p,c){
-  if(!['video','audio'].includes(c.kind)||c.freeze)return;
+  if(!['video','audio'].includes(c.kind))return;
   const m=p.media.find(m=>m.id===c.media);
   if(c.offset>m.duration+.001)throw new Error('A clip starts beyond its source.');
+  if(c.freeze)return;
   const last=sourceTime(c,end(c));
   if(last>=-.001&&last<=m.duration+.001)return;
   let lo=0,hi=c.duration;
@@ -64,7 +65,7 @@ function fit(p,c){
   if(lo<.02)throw new Error('The requested speed leaves no playable clip.');
   c.duration=lo;
 }
-export function applyPlan(p,plan){
+export function applyPlan(p,plan,audit){
   const artifacts={export:null,presets:[]}, refs=new Map();
   const reserve=(alias,real)=>{
     if(!alias)return;
@@ -72,8 +73,10 @@ export function applyPlan(p,plan){
     refs.set(alias,real);
   };
   const lookup=alias=>refs.get(alias)??alias;
-  for(const op of validateOperations(plan)){
-    if(op.type==='track'){const trackId=id();reserve(op.ref,trackId);p.tracks.push({id:trackId,name:op.name||'AI layer',type:op.kind});continue;}
+  for(const [index,op] of validateOperations(plan).entries()){
+    const entry={number:index+1,operation:op.type,state:'checked'};
+    try {
+    if(op.type==='track'){const trackId=id();reserve(op.ref,trackId);const row={id:trackId,name:op.name||'AI layer',type:op.kind};op.kind==='visual'?p.tracks.unshift(row):p.tracks.push(row);continue;}
     if(op.type==='export'){const {type,...options}=op;artifacts.export=options;continue;}
     if(op.type==='insert'||op.type==='caption'){
       const m=p.media.find(m=>m.id===op.id);
@@ -89,7 +92,9 @@ export function applyPlan(p,plan){
     }
     const c=p.clips.find(x=>x.id===lookup(op.id));
     if(!editable(p,c))throw new Error('A planned clip is missing or locked.');
-    if(op.type==='split')split(p,c.id,op.time);
+    if(op.type==='split')reserve(op.ref,split(p,c.id,op.time));
+    if(op.type==='pruneKeys')for(const k of Object.keys(c.keys))c.keys[k]=c.keys[k].filter(f=>f.t<=c.duration+.001);
+    if(op.type==='fitSource'){fit(p,c);for(const k of Object.keys(c.keys))c.keys[k]=c.keys[k].filter(f=>f.t<=c.duration+.001);}
     if(op.type==='trim')Object.assign(c,trim(c,op.from,op.to));
     if(op.type==='remove')p.clips.splice(p.clips.indexOf(c),1);
     if(op.type==='duplicate'){const clipId=id();reserve(op.ref,clipId);p.clips.push({...structuredClone(c),id:clipId,start:op.time});}
@@ -136,12 +141,16 @@ export function applyPlan(p,plan){
       }
       fit(p,c);
     }
+    } catch(error) {
+      entry.state='rejected';entry.reason=error.message;
+      throw new Error('Operation '+entry.number+' ('+entry.operation+'): '+error.message,{cause:error});
+    } finally { audit?.push(entry); }
   }
   validateProject(p);
   return artifacts;
 }
 
-export const toolsPrompt=`Return JSON {"reply":"concise explanation","operations":[]} only. Operations target existing ids or a ref from an earlier track, insert, caption or duplicate operation. For example insert with ref shot-1, then keyframe with id shot-1. Tool fields: ${JSON.stringify(Object.fromEntries(Object.entries(tools).map(([k,v])=>[k,Object.keys(v)])))}. insert.id = local media ID, in = source seconds, start = timeline seconds. trim from/to, keyframe.time and velocity.points.time are clip-relative. velocity points are {"time":0,"value":1,"ease":"linear","handles":[.25,.1,.25,1]} (handles optional). keyframe uses same value/ease/handles. Effect names ${effects.join(', ')}. Transition names ${transitions.join(', ')}. Properties ${JSON.stringify(fields)}. No arbitrary code, URLs, outside access, or permissions. Do not claim to see objects or speech from metrics. For Automatic/Director create editable insert, caption and grading operations based on source evidence; omit unsupported instructions. For custom effects return a stack of 1–8 {"name":effect,"amount":0..2} with a preset name. For analysis and questions, use an empty operations array. No Markdown fences.`;
+export const toolsPrompt=`Return JSON {"reply":"concise explanation","operations":[]} only. Operations target existing ids or a ref from an earlier track, insert, caption, split or duplicate operation. For example insert with ref shot-1, then keyframe with id shot-1. Tool fields: ${JSON.stringify(Object.fromEntries(Object.entries(tools).map(([k,v])=>[k,Object.keys(v)])))}. insert.id = local media ID, in = source seconds, start = timeline seconds. trim from/to, keyframe.time and velocity.points.time are clip-relative. velocity points are {"time":0,"value":1,"ease":"linear","handles":[.25,.1,.25,1]} (handles optional). keyframe uses same value/ease/handles. Effect names ${effects.join(', ')}. Transition names ${transitions.join(', ')}. Properties ${JSON.stringify(fields)}. No arbitrary code, URLs, outside access, or permissions. Do not claim to see objects or speech from metrics. For Automatic/Director create editable insert, caption and grading operations based on source evidence; omit unsupported instructions. For custom effects return a stack of 1–8 {"name":effect,"amount":0..2} with a preset name. For analysis and questions, use an empty operations array. No Markdown fences.`;
 
 export function verifyTimeline(p,mediaIds){
   const result=[];
@@ -155,7 +164,7 @@ export function verifyTimeline(p,mediaIds){
     if(Object.values(c.keys).some(ks=>ks.some(k=>k.t>c.duration+.001)))issue('key-after-clip','warning',c.id);
     if(!tr?.muted&&!c.muted&&c.kind==='audio'&&c.freeze)issue('frozen-audio-silent','warning',c.id);
   }
-  const visible=p.clips.filter(c=>c.kind!=='audio'&&!available(p,c)?.hidden).sort((a,b)=>a.start-b.start);
+  const visible=p.clips.filter(c=>['image','video'].includes(c.kind)&&!available(p,c)?.hidden).sort((a,b)=>a.start-b.start);
   let edge=0;
   for(const c of visible){if(c.start>edge+.08)issue('visual-gap','warning',c.id);edge=Math.max(edge,end(c));}
   for(const tr of p.tracks.filter(t=>!t.hidden)){

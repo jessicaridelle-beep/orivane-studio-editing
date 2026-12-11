@@ -14,3 +14,17 @@ The checks used the bundled public demo and a synthetic soundtrack. This report 
 | Hardware | Touch emulation passed scrubbing, selection, split/undo and inspector controls. Native OnePlus Pad 3 throughput and hardware GPU support are unverified. |
 
 The initial scene detector missed a grayscale hard cut. Adjusting the score to include more spatial and palette evidence recovered it. Browser testing found that transient timestamps overwrote waveform amplitudes and that a flash transition started with a dark frame. The audio arrays now use separate fields and the flash overlays the visible clip.
+
+## AI reliability fix
+
+- 19 automated tests passed, including stream completion, rate-limit/error handling, retry state, operation auditing, and private-host cache isolation.
+- Browser tests passed for missing footage and music, one message per consent/retry flow, simulated HTTP 401 fallback, and validated operations from a mock model.
+- Local sample run analyzed two clips and a soundtrack, created three editable clips directly, aligned a transition at 2.483 seconds, and passed undo, redo, and export. The 854 × 480, 24 FPS WebM played in FFplay.
+- Chromium touch emulation passed timeline interaction checks. Native tablet performance was not measured.
+- Real ORIVANE Fast returned a completed streamed response, whereas the one-shot version timed out. Complex live plans can exceed the response window and fall back to local assembly.
+
+## 2.0 release verification
+
+- Node regression suite: 30 tests passing (prior 19 preserved and 11 new), including source selection, editable captions, timeline repair, silence cutting, grading migration, synthesized WAV, mocked real media adapter contract and private-host cache isolation.
+- Dependency-free static production build passes.
+- Provider transcription and speech endpoints were tested with an in-process mock service; no paid provider was contacted. Native Android performance and physical GPU throughput are not verified.

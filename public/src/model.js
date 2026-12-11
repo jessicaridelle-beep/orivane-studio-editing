@@ -6,12 +6,14 @@ export const fields = {
   x: [0,-100,100], y: [0,-100,100], scale: [1,.05,6], rotation: [0,-1080,1080],
   opacity: [1,0,1], anchorX: [.5,0,1], anchorY: [.5,0,1], blur: [0,0,38],
   brightness: [1,0,3], contrast: [1,0,3], saturation: [1,0,3], hue: [0,-360,360],
+  temperature: [0,-1,1], tint: [0,-1,1], exposure: [0,-3,3], gamma: [1,.4,2.5], lift: [0,-.3,.3], gain: [1,.25,2],
   volume: [1,0,2], intensity: [1,0,2], maskX: [.5,0,1], maskY: [.5,0,1],
 };
 export const effects = ['glow','vignette','grain','rgb','pixel','mirror','shake','matrix','flash','scanlines','wave'];
-export const transitions = ['none','fade','slide','zoom','spin','flash','blur'];
+export const transitions = ['none','fade','slide','zoom','spin','flash','blur','wipe','whip'];
 export const blends = ['source-over','screen','multiply','overlay','lighter','difference'];
 export const eases = ['linear','in','out','in-out','bezier','elastic','bounce'];
+export const gradeFields=['temperature','tint','exposure','gamma','lift','gain'];
 export const defaults = Object.fromEntries(Object.entries(fields).map(([k, [v]]) => [k,v]));
 export function timecode(t) {
   const cents=Math.max(0,Math.round(t*100));
@@ -61,7 +63,7 @@ function readKeys(keys, fallback, t) {
   const a = keys[i-1], b = keys[i];
   return a.v+(b.v-a.v)*easing((t-a.t)/(b.t-a.t),b.ease,b.handles);
 }
-export function value(c, key, local) { return readKeys(c.keys[key], c.props[key], local); }
+export function value(c, key, local) { return readKeys(c.keys[key], c.props[key]??defaults[key], local); }
 export function putKey(c, key, t, v, ease = 'linear', handles) {
   if (!fields[key] || !Number.isFinite(t) || !Number.isFinite(v) || !eases.includes(ease)) throw new Error('Invalid keyframe.');
   const frames = c.keys[key] ?? [];
@@ -171,7 +173,7 @@ export function validateProject(p){
       !['reverse','freeze','motion','outline','shadow','typewriter','invert','muted','normalize'].every(k=>bool(c[k]))||
       !num(c.bass,-14,18)||!num(c.echo,0,.7)||!num(c.fadeIn,0,30)||!num(c.fadeOut,0,30)||!num(c.maskSize,.05,1)||
       !['none','rect','circle','polygon'].includes(c.mask)||!blends.includes(c.blend)||!transitions.includes(c.transition)||!transitions.includes(c.transitionOut)||
-      !num(c.transitionTime,.05,5)||!c.props||!Object.entries(fields).every(([k,[,min,max]])=>num(c.props[k],min,max))||!c.keys||
+      !num(c.transitionTime,.05,5)||!c.props||!Object.entries(fields).every(([k,[,min,max]])=>num(c.props[k]??(gradeFields.includes(k)?defaults[k]:NaN),min,max))||!c.keys||
       !Object.entries(c.keys).every(([k,ks])=>Object.hasOwn(fields,k)&&keyList(ks,fields[k][1],fields[k][2]))||
       !Array.isArray(c.effects)||c.effects.length>8||!c.effects.every(e=>e&&effects.includes(e.name)&&num(e.amount,0,2))||
       c.envelope!==null&&(!c.envelope||!keyList(c.envelope.keys,.1,8)||!num(c.envelope.origin,0,3600)||!num(c.envelope.base,0,28800)))
@@ -180,5 +182,7 @@ export function validateProject(p){
   if(p.aiMemory!==undefined&&!str(p.aiMemory,500))throw new Error('Invalid project preferences.');
   if(p.aiPresets!==undefined&&(!Array.isArray(p.aiPresets)||p.aiPresets.length>30||!p.aiPresets.every(s=>s&&str(s.name,50)&&Array.isArray(s.effects)&&s.effects.length<=8&&s.effects.every(e=>e&&effects.includes(e.name)&&num(e.amount,0,2)))))throw new Error('Invalid effect presets.');
   if(p.aiExport!==undefined&&(!p.aiExport||!['16:9','9:16','1:1','4:3'].includes(p.aiExport.ratio)||![24,30,60,120].includes(p.aiExport.fps)||![480,720,1080,1440,2160].includes(p.aiExport.height)||!['webm','mp4'].includes(p.aiExport.format)||!num(p.aiExport.mbps,.25,60)))throw new Error('Invalid export preset.');
+  // Older project packages omit new color controls. Migrate only after validation.
+  for(const c of p.clips)for(const k of gradeFields)c.props[k]??=defaults[k];
   return p;
 }

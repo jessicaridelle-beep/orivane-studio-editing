@@ -1,4 +1,4 @@
-import { available, clamp, clip, editable, effects, end, History, id, length, project, snap, split, timecode, trim, validateProject } from './model.js';
+import { available, clamp, clip, defaults, editable, effects, end, History, id, length, project, snap, split, timecode, trim, validateProject } from './model.js';
 import { blobFor, demoURLs, getBlob, openPackage, packageProject, projects, putBlob, putProject } from './storage.js';
 import { inspect, identify, Preview } from './preview.js';
 import { btn, createInspector, el, select } from './inspector.js';
@@ -239,7 +239,8 @@ const aiPanel=createAiPanel({
   preview:draft=>{
     const t=preview.t;gradedPreview=draft;
     $('viewer').classList.toggle('ai-previewing',!!draft);
-    if(draft&&draft.clips.length>p().clips.length)preview.seek(Math.min(...draft.clips.slice(p().clips.length).map(c=>c.start))+.05);
+    const added=draft?.clips.filter(c=>!p().clips.some(old=>old.id===c.id))??[];
+    if(added.length)preview.seek(Math.min(...added.map(c=>c.start))+.05);
     else preview.seek(t);
   },
   commit:(draft,artifacts)=>{
@@ -254,8 +255,19 @@ const aiPanel=createAiPanel({
 });
 
 function renderLibrary(){
-  const root=$('library-body');root.replaceChildren();
-  $('library-title').textContent={media:'Media library',audio:'Audio',text:'Text & captions',effects:'Effects',color:'Color grading',ai:'ORIVANE AI'}[tab];
+  const root=$('library-body');root.classList.toggle('ai-workspace',tab==='ai');root.replaceChildren();
+  $('library-title').textContent={media:'Media library',audio:'Audio',text:'Text & captions',effects:'Effects',color:'Color grading',ai:'ORIVANE AI', '3d':'3D render bridge'}[tab];
+  $('editing').classList.toggle('ai-open',tab==='ai');
+  if(tab==='3d'){
+    const launch=el('a',{className:'studio-launch-link',href:'https://orivane-3d-studio.vividthyme65.chatgpt.site/',target:'_blank',rel:'noopener noreferrer',textContent:'Open ORIVANE 3D Studio'});
+    const picker=el('input',{type:'file',accept:'image/png,image/jpeg,image/webp,video/mp4,video/webm',hidden:true});
+    picker.onchange=run(async e=>{const file=e.target.files[0];e.target.value='';if(!file)return;const time=preview.t, prior=folder;folder='3D Studio renders';try{const asset=await importMedia([file]);if(asset)addMedia(asset.id,time);}finally{folder=prior;}});
+    root.append(el('div',{className:'ai-header'},el('strong',{textContent:'3D → Video'}),el('small',{textContent:'Render your scene, composite it here.'})),launch,el('a',{href:'https://jessicaridelle-beep.github.io/Nexus-ai/modeling/',target:'_blank',rel:'noopener noreferrer',textContent:'Open Nexus modeling workspace'}),
+      el('p',{className:'muted',textContent:'In 3D Studio choose Export → PNG viewport render or Camera render. Save the image, then import it here as an editable visual clip at the playhead.'}),
+      btn('Import 3D render to timeline',()=>picker.click()),picker,
+      el('small',{textContent:'PNG transparency is preserved. Rendered MP4/WebM clips work too; editable GLB scenes still belong in 3D Studio.'}));
+    return;
+  }
   if(tab==='media'||tab==='audio'){
     const importButton=btn('+ Import media',()=>$('import-media').click());importButton.className='primary';root.append(importButton);
     if(tab==='media'){
@@ -289,7 +301,17 @@ function renderLibrary(){
     root.append(group,el('p',{className:'muted',textContent:'Reorder and tune stacked effects in the Inspector.'}));return;
   }
   if(tab==='color'){
-    for(const [name,props] of [['Cinematic',{contrast:1.2,saturation:.78,hue:-8}],['Neon Violet',{contrast:1.15,saturation:1.36,hue:32}],['Film Warm',{contrast:1.06,saturation:1.17,hue:-17}],['Monochrome',{contrast:1.18,saturation:0,hue:0}],['Reset color',{contrast:1,saturation:1,hue:0,brightness:1}]]){
+    const scope=el('canvas',{className:'scope',width:240,height:100,ariaLabel:'Preview RGB histogram'});
+    const refreshScope=()=>{
+      const temp=el('canvas',{width:160,height:90}),ctx=temp.getContext('2d',{willReadFrequently:true});ctx.drawImage(preview.canvas,0,0,160,90);
+      const data=ctx.getImageData(0,0,160,90).data,channels=Array.from({length:3},()=>new Uint32Array(64));
+      for(let i=0;i<data.length;i+=4)for(let c=0;c<3;c++)channels[c][data[i+c]>>2]++;
+      const plot=scope.getContext('2d'),w=scope.width,h=scope.height;plot.fillStyle='#101019';plot.fillRect(0,0,w,h);plot.globalAlpha=.8;
+      const top=Math.max(1,...channels.flatMap(ch=>[...ch]));
+      channels.forEach((ch,c)=>{plot.strokeStyle=['#ff6b80','#64dd9c','#73a9ff'][c];plot.beginPath();ch.forEach((n,i)=>{const x=i/63*w,y=h-4-n/top*(h-8);i?plot.lineTo(x,y):plot.moveTo(x,y);});plot.stroke();});plot.globalAlpha=1;
+    };
+    root.append(el('strong',{textContent:'RGB histogram'}),scope,btn('Refresh scopes',refreshScope));refreshScope();
+    for(const [name,props] of [['Cinematic',{contrast:1.2,saturation:.78,hue:-8}],['Neon Violet',{contrast:1.15,saturation:1.36,hue:32}],['Film Warm',{contrast:1.06,saturation:1.17,temperature:.28,gamma:1.1}],['Cold steel',{temperature:-.38,tint:.12,contrast:1.15,gain:.94}],['Monochrome',{contrast:1.18,saturation:0,hue:0}],['Reset color',Object.fromEntries(['brightness','contrast','saturation','hue','blur','temperature','tint','exposure','gamma','lift','gain'].map(k=>[k,defaults[k]]))]]){
       root.append(btn(name,run(()=>{const c=clipAt();if(!editable(p(),c)||c.kind==='audio')throw new Error('Select an unlocked visual clip.');patch(c.id,x=>Object.assign(x.props,props));})));
     }
     return;
@@ -433,7 +455,7 @@ function transport(v){
   $('time').replaceChildren(timecode(v.t)+' ',el('small',{textContent:'/ '+timecode(length(gradedPreview??p()))}));
   $('play').textContent=v.playing?'Ⅱ':'▶︎';
   $('play').setAttribute('aria-label',v.playing?'Pause':'Play');
-  $('preview-meta').textContent=v.playing&&v.fps?Math.round(v.fps)+' FPS':'Canvas';
+  $('preview-meta').textContent=v.playing&&v.fps?Math.round(v.fps)+' FPS':v.compositor.renderer;
   $('preview-empty').hidden=!!p().clips.length;
   const bar=$('lanes').querySelector('.playhead');
   if(bar)bar.style.left=v.t*px()+'px';
@@ -458,7 +480,7 @@ function layoutPreview(){
 function diagnose(){
   const e=exportState?.opts;
   $('diagnostics').textContent=[
-    'Preview compositor · Canvas 2D ('+(preview.low?'adaptive fast':preview.quality)+')',
+    'Preview compositor · '+preview.compositor.renderer+' ('+(preview.low?'adaptive fast':preview.quality)+')',
     'WebGPU adapter API · '+(navigator.gpu?'available':'unavailable'), 'WebCodecs · '+(globalThis.VideoEncoder&&globalThis.VideoDecoder?'available':'unavailable'),
     'Preview decoder · browser media element', 'Export decoder · WebCodecs through Mediabunny',
     'Export encoder · '+(e?e.codec+' / '+e.format:'idle'), 'Preview cadence · '+preview.fps.toFixed(1)+' FPS',
@@ -499,7 +521,7 @@ async function probe(){
   if(globalThis.VideoEncoder&&globalThis.OffscreenCanvas){
     const result=await request({type:'probe',settings:opts}).catch(()=>null);
     const hasAudio=p().clips.some(c=>['audio','video'].includes(c.kind)&&!c.muted&&!c.freeze&&!available(p(),c)?.muted&&!available(p(),c)?.hidden);
-    if(result&&(!hasAudio||result.audio[opts.format]))possibilities=result.video[opts.format].map(x=>[x,({vp8:'VP8',vp9:'VP9',av1:'AV1',avc:'H.264',hevc:'HEVC'})[x]]);
+    if(result&&(!hasAudio||result.audio[opts.format]))possibilities=result.video[opts.format].map(x=>[x,({vp8:'VP8',vp9:'VP9',av1:'AV1',avc:'H.264',hevc:'HEVC'})[x]+(result.hardware?.[opts.format]?.includes(x)?' · HW preferred':'')]);
   }
   if(opts.fps<=60&&opts.height<=1920&&HTMLCanvasElement.prototype.captureStream&&globalThis.MediaRecorder&&recordTypes[opts.format].some(type=>MediaRecorder.isTypeSupported(type)))possibilities.push(['record','Browser recorder']);
   if(token!==probeToken)return;
@@ -696,7 +718,7 @@ function bind(){
     for(const media of p().media)if(media.demo||await getBlob(media.id))available.add(media.id);
     const issues=verifyTimeline(p(),available).map(({code,severity})=>({code,severity}));
     download(new Blob([JSON.stringify({name:'Studio diagnostic report',schema:1,checks:issues,activity:aiCounts,
-      renderer:'canvas2d',webCodecs:typeof VideoDecoder!=='undefined',previewFps:Math.round(preview.fps),saved:!!lastSaved},null,2)],{type:'application/json'}),'orivane-studio-report.json');
+      renderer:preview.compositor.renderer,webCodecs:typeof VideoDecoder!=='undefined',previewFps:Math.round(preview.fps),saved:!!lastSaved},null,2)],{type:'application/json'}),'orivane-studio-report.json');
   });
   for(const button of document.querySelectorAll('[data-close]'))button.onclick=()=>{
     if(button.closest('dialog').id==='export-dialog'&&exportState){status('Cancel or finish the export before closing its controls.');return;}
@@ -728,11 +750,16 @@ async function start(){
   active??=qs.sort((a,b)=>b.updated-a.updated)[0];
   const fresh=!active;
   if(fresh){active=demo();await putProject(active);}
-  preview=new Preview($('preview'),()=>gradedPreview??(beforeId?{...p(),clips:p().clips.map(c=>c.id===beforeId?{...c,effects:[],keys:{},props:{...c.props,brightness:1,contrast:1,saturation:1,hue:0,blur:0}}:c)}:p()),transport,onError);
+  preview=new Preview($('preview'),()=>gradedPreview??(beforeId?{...p(),clips:p().clips.map(c=>c.id===beforeId?{...c,effects:[],keys:Object.fromEntries(Object.entries(c.keys).filter(([k])=>!['brightness','contrast','saturation','hue','blur','temperature','tint','exposure','gamma','lift','gain'].includes(k))),props:{...c.props,...Object.fromEntries(['brightness','contrast','saturation','hue','blur','temperature','tint','exposure','gamma','lift','gain'].map(k=>[k,defaults[k]]))}}:c)}:p()),transport,onError);
   await choose(validateProject(active),fresh?4.2:0,fresh?'demo-shot':null);
   bind();
-  status('Ready · media stays on this device');
+  status('ORIVANE 2.0 ready · media stays local unless approved');
   storageStats();
-  navigator.serviceWorker?.register('./sw.js').catch(e=>status(e.message,'Offline'));
+  if(navigator.serviceWorker){
+    const update=location.hostname.endsWith('.chatgpt.site')
+      ? navigator.serviceWorker.getRegistration().then(registration=>registration?.unregister())
+      : navigator.serviceWorker.register('./sw.js');
+    update.catch(()=>{ /* Editing and online export are independent of offline caching. */ });
+  }
 }
 start().catch(onError);

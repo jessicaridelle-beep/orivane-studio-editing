@@ -1,4 +1,5 @@
 import { active, clamp, opacityAt, sourceTime, value } from './model.js';
+import { GradeRenderer, gradeKeys, hasGrade } from './grade.js';
 const tau = Math.PI*2;
 const random = n => {const x=Math.sin(n*127.1+311.7)*43758.5453;return x-Math.floor(x);};
 function dimensions(source){return [source.videoWidth??source.naturalWidth??source.displayWidth??source.width,source.videoHeight??source.naturalHeight??source.displayHeight??source.height];}
@@ -31,11 +32,13 @@ function mask(ctx,c,w,h,local){
   if(c.mask==='polygon'){ctx.moveTo(x,y-h*d/2);ctx.lineTo(x+w*d/2,y);ctx.lineTo(x,y+h*d/2);ctx.lineTo(x-w*d/2,y);ctx.closePath();}
   ctx.clip('evenodd');
 }
-function transition(ctx, name, p, w, sign) {
+function transition(ctx, name, p, w, h, sign) {
   if(name==='fade')ctx.globalAlpha*=p;
   if(name==='slide')ctx.translate((1-p)*w*sign,0);
   if(name==='zoom')ctx.scale(.65+p*.35,.65+p*.35);
   if(name==='spin')ctx.rotate((1-p)*.7*sign);
+  if(name==='whip'){ctx.translate((1-p)**2*w*sign,0);ctx.globalAlpha*=p;}
+  if(name==='wipe'){ctx.beginPath();ctx.rect(sign>0?-w/2:w/2-w*p,-h/2,w*p,h);ctx.clip();}
 }
 function overlay(ctx,fx,w,h,t){
   const n=fx.amount;
@@ -71,7 +74,7 @@ function visual(ctx,c,source,w,h,t,quality){
   ctx.globalAlpha=clamp(get('opacity'),0,1);
   ctx.globalCompositeOperation=c.blend;
   ctx.translate(w*(.5+get('x')/100),h*(.5+get('y')/100));
-  transition(ctx,c.transition,fadeIn,w,1);transition(ctx,c.transitionOut,fadeOut,w,-1);
+  transition(ctx,c.transition,fadeIn,w,h,1);transition(ctx,c.transitionOut,fadeOut,w,h,-1);
   let blur=get('blur')*h/720;
   if(c.transition==='blur')blur+=(1-fadeIn)*14*h/720;
   if(c.transitionOut==='blur')blur+=(1-fadeOut)*14*h/720;
@@ -96,7 +99,8 @@ function visual(ctx,c,source,w,h,t,quality){
 }
 
 export class Compositor {
-  constructor(target){this.canvas=target;this.ctx=target.getContext('2d',{alpha:false});this.a=canvas(2,2);this.b=canvas(2,2);this.pixel=canvas(2,2);}
+  constructor(target){this.canvas=target;this.ctx=target.getContext('2d',{alpha:false});this.a=canvas(2,2);this.b=canvas(2,2);this.pixel=canvas(2,2);this.grader=new GradeRenderer();}
+  get renderer(){return this.grader.mode;}
   paint(p,t,sources,quality='full'){
     const {ctx}=this,{width:w,height:h}=this.canvas;
     ctx.fillStyle='#080911';ctx.fillRect(0,0,w,h);
@@ -106,12 +110,15 @@ export class Compositor {
       const source=sources.get(c.id) ?? sources.get(c.media);
       if(!source&&c.kind!=='text')continue;
       if(source&&'readyState' in source&&source.readyState<2)continue;
-      if(!c.effects.length){visual(ctx,c,source,w,h,t,quality);continue;}
+      const grade=Object.fromEntries(gradeKeys.map(k=>[k,value(c,k,t-c.start)]));
+      const graded=hasGrade(grade);
+      if(!c.effects.length&&!graded){visual(ctx,c,source,w,h,t,quality);continue;}
       for(const layer of [this.a,this.b])if(layer.width!==w||layer.height!==h){layer.width=w;layer.height=h;}
       let a=this.a,b=this.b;
       const initial=a.getContext('2d');
       initial.clearRect(0,0,w,h);
       visual(initial,{...c,effects:[],blend:'source-over'},source,w,h,t,quality);
+      if(graded){this.grader.apply(a,b,grade);[a,b]=[b,a];}
       for(const fx of c.effects){
         const amt=clamp(fx.amount*value(c,'intensity',t-c.start),0,4);
         if(amt===0)continue;
